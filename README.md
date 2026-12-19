@@ -27,6 +27,12 @@ Sin dependencias externas: solo librería estándar de Python 3.
 
 Un detalle de diseño importante: el script **nunca asume que correrlo con `sudo` es seguro para las rutas de usuario**. Solo antepone `sudo` a los comandos puntuales que lo necesitan (gestor de paquetes, `journalctl`), y para todo lo que toca tu `$HOME` (caché, papelera, `__pycache__`) resuelve el usuario real aunque se invoque con sudo, así no termina operando sobre `/root/.cache` por error.
 
+## Capturas
+
+| Menú principal | Información del sistema | Temperatura |
+|---|---|---|
+| ![Menú](docs/screenshots/menu.png) | ![Info](docs/screenshots/info.png) | ![Temperatura](docs/screenshots/temperatura.png) |
+
 ## Instalación
 
 ```bash
