@@ -29,7 +29,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # Repo de referencia para auto-actualización (ajustar una vez publicado en GitHub).
 GITHUB_REPO = "N1x-afl/sysnomad"
@@ -298,14 +298,16 @@ _REMOTE_FSTYPE_PREFIXES = ("nfs", "cifs", "smbfs", "afs", "fuse.", "autofs", "9p
 _ALWAYS_EXCLUDE = ("tmpfs", "devtmpfs", "squashfs", "overlay", "efivarfs")
 
 
-def _risky_mountpoints() -> tuple[list[str], list[str]]:
+def _risky_mountpoints() -> tuple[list[str], list[str], list[str]]:
     """
     Lee /proc/mounts y separa tipos de filesystem 'de red o FUSE' (que pueden
     colgarse si el recurso remoto no responde) de los locales normales.
-    Devuelve (fstypes_riesgosos_a_excluir, mountpoints_riesgosos_para_avisar).
+    Devuelve (fstypes_riesgosos_a_excluir, mountpoints_riesgosos_para_avisar,
+    rutas_planas_de_esos_mountpoints).
     """
     risky_types: set[str] = set()
     risky_mounts: list[str] = []
+    risky_paths: list[str] = []
     try:
         with open("/proc/mounts") as f:
             for line in f:
@@ -316,16 +318,38 @@ def _risky_mountpoints() -> tuple[list[str], list[str]]:
                 if any(fstype.startswith(p) for p in _REMOTE_FSTYPE_PREFIXES):
                     risky_types.add(fstype)
                     risky_mounts.append(f"{mountpoint} ({fstype})")
+                    risky_paths.append(mountpoint)
     except OSError:
         pass
-    return sorted(risky_types), risky_mounts
+    return sorted(risky_types), risky_mounts, risky_paths
+
+
+def _find_pycache_dirs(root: Path, exclude_paths: list[str]) -> list[Path]:
+    """
+    Busca carpetas __pycache__ bajo 'root' usando os.walk (no Path.rglob),
+    podando de entrada cualquier mountpoint de red/FUSE que quede DENTRO del
+    árbol (p. ej. ~/GoogleDrive montado con rclone) para no recorrerlo entero
+    por una red lenta o colgada.
+    """
+    found: list[Path] = []
+    root_str = str(root)
+    exclude_set = {p for p in exclude_paths if p == root_str or p.startswith(root_str + os.sep)}
+    for dirpath, dirnames, _ in os.walk(root_str, topdown=True):
+        dirnames[:] = [
+            d for d in dirnames
+            if os.path.join(dirpath, d) not in exclude_set
+        ]
+        if os.path.basename(dirpath) == "__pycache__":
+            found.append(Path(dirpath))
+            dirnames[:] = []  # no hace falta bajar más adentro de un __pycache__
+    return found
 
 
 def module_disk() -> None:
     print(C.bold("\n💾  Espacio en disco"))
     print(hr())
 
-    risky_types, risky_mounts = _risky_mountpoints()
+    risky_types, risky_mounts, _ = _risky_mountpoints()
     exclude_args = []
     for t in (*_ALWAYS_EXCLUDE, *risky_types):
         exclude_args += ["-x", t]
@@ -463,8 +487,14 @@ def module_clean(auto_yes: bool = False) -> None:
                 print(C.red(f"    Error limpiando {label}: {e}"))
 
     if confirm(f"¿Borrar carpetas __pycache__ dentro de {home}? (puede tardar)"):
+        _, risky_mounts_in_home, risky_paths = _risky_mountpoints()
+        skipped = [m for m in risky_mounts_in_home if m.split(" ")[0].startswith(str(home))]
+        if skipped:
+            print(C.dim("    Se omiten mounts de red/FUSE dentro del home (para no colgarse):"))
+            for m in skipped:
+                print(C.dim(f"      {m}"))
         count = 0
-        for p in home.rglob("__pycache__"):
+        for p in _find_pycache_dirs(home, risky_paths):
             try:
                 shutil.rmtree(p)
                 count += 1
